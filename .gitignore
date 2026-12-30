@@ -13,3 +13,6 @@ shots/
 Thumbs.db
 .vscode/
 .idea/
+
+# test video dataset
+测试集/
