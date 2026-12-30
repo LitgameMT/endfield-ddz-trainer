@@ -346,4 +346,119 @@ class DdzEngine:
             'forced': len(acts) == 1,
             'n_legal': len(acts),
             'my_hand': list(info.player_hand_cards),
+            'last_move': list(info.last_move),
         }
+
+
+# ----------------------------------------------------------------------------
+# 出牌思路说明（纯本地规则解释，基于局面/牌型/张数/胜率差，不联网、零额外推理耗时）
+# ----------------------------------------------------------------------------
+def _can_finish_in_one(cards):
+    if not cards:
+        return True
+    try:
+        return md.get_move_type(list(cards))['type'] != md.TYPE_15_WRONG
+    except Exception:
+        return False
+
+
+def explain_move(res, counts=None, my_pos=None, landlord_seat=None,
+                 rival_seat=None, rival_count=None):
+    """根据 suggest() 的结果和当前局面生成 1~2 句简短的出牌思路说明（中文，约 30~60 字）。"""
+    from collections import Counter
+
+    act = list(res.get('action') or [])
+    atype = res.get('type') or ''
+    prob = float(res.get('win_prob') or 0.0)
+    n_legal = int(res.get('n_legal') or 0)
+    cands = res.get('candidates') or []
+    last_move = list(res.get('last_move') or [])
+    last_type = move_type_name(last_move) if last_move else ''
+
+    hand = Counter(int(c) for c in (res.get('my_hand') or []))
+    for c in act:
+        if hand[c] > 1:
+            hand[c] -= 1
+        else:
+            hand.pop(c, None)
+    rem = sum(hand.values())
+    rem_cards = sorted(hand.elements())
+    can_next_one = bool(rem) and _can_finish_in_one(rem_cards)
+
+    seat_cn = {'left': '左家', 'right': '右家'}.get(rival_seat, '对手')
+    rival_is_partner = bool(my_pos and my_pos != 'landlord'
+                            and rival_seat in ('left', 'right')
+                            and landlord_seat and rival_seat != landlord_seat)
+
+    # 胜率与第二候选的差距（一手清完或胜率极高时不啰嗦对比）
+    tail = ''
+    if len(cands) >= 2 and prob < 0.985:
+        gap = (prob - float(cands[1].get('prob') or 0.0)) * 100.0
+        if gap >= 8.0:
+            tail = '比备选方案胜率领先约 %d 个点。' % int(round(gap))
+
+    main = ''
+    # 1) 建议不出
+    if not act:
+        if last_move and atype == '不出' and last_type in ('炸弹', '王炸') and n_legal <= 1:
+            main = '对手甩出%s，手里没有更大的炸弹能压，省下实力不硬拼。' % last_type
+        elif rival_is_partner:
+            main = '%s的%s占着牌权，不拆自己的牌去压同伴，让他继续往下走。' % (seat_cn, last_type or '牌')
+        elif n_legal <= 1:
+            main = '手里没有能压过对手%s的牌，硬拆也管不上，保留整牌等下一轮机会。' % (last_type or '牌')
+        else:
+            alt = next((c for c in cands if c.get('action')), None)
+            if alt is not None:
+                main = '虽然能用「%s」压过，但容易拆乱牌型、胜率仅 %d%%，留好整牌和大牌后手更划算。' % (
+                    alt.get('text', ''), int(round(float(alt.get('prob') or 0) * 100)))
+            else:
+                main = '能压但需要拆散好牌、收益不高，留大牌控后手，等能接手整手牌时再出。'
+        return (main + (' ' + tail if tail and len(main) < 38 else '')).strip()
+
+    # 2) 出炸弹 / 王炸
+    if atype in ('炸弹', '王炸'):
+        if rem == 0:
+            main = '炸弹把手牌一次全部清完，直接锁定胜局！' if prob >= 0.9 else '用炸弹把所有手牌一次清完，全力冲下这一把。'
+        elif can_next_one:
+            main = '炸完只剩 %d 张且能一手走完，用%s抢下牌权后直接连续收尾。' % (rem, atype)
+        elif not last_move:
+            main = '主动甩%s确立绝对牌权，先把难处理的组合清掉，接下来按自己的节奏出牌。' % atype
+        else:
+            main = '对手这手威胁较大，用%s强行夺回出牌权，打断对方节奏、把主动权抢回来。' % atype
+        return (main + (' ' + tail if tail and len(main) < 34 else '')).strip()
+
+    # 3) 自由出牌（无人可压，轮到我领出）
+    if not last_move:
+        if rem == 0:
+            main = '手里只剩这一手，直接全部打出锁定胜局！' if prob >= 0.9 else '只剩最后一手牌了，直接打出争取一把收掉。'
+        elif can_next_one:
+            main = '这手先出完这组，剩下 %d 张还能一手走完，牌权在手直接冲。' % rem
+        elif rem <= 4:
+            main = '出完只剩 %d 张，先把手牌精简到短牌冲刺，不给对手拦截的机会。' % rem
+        elif len(act) >= 5:
+            main = '优先把整手%s甩出，一次清掉 %d 张大幅减少零散小牌，比拆成单张划算。' % (atype, len(act))
+        elif atype == '单张' and act[0] <= 12:
+            main = '先出小单张探路，把 2、王和炸弹留作后手大牌，关键时刻再收牌权。'
+        elif atype == '对子':
+            if act[0] <= 11:
+                main = '先出小对子试探外面大小，大牌留着回手，避免小对子卡在最后走不掉。'
+            else:
+                main = '用较大的对子先占住牌权，随后顺势带出手里的零散小牌。'
+        else:
+            main = '先把带牌/整手组合处理掉，减少零散单张，让剩余手牌结构更整齐。'
+        return (main + (' ' + tail if tail and len(main) < 34 else '')).strip()
+
+    # 4) 跟牌压对手
+    if rem == 0:
+        main = '这手刚好走完最后几张牌，直接压牌锁定胜局！' if prob >= 0.9 else '这手压过去刚好把最后几张牌走完，冲牌！'
+    elif rival_count is not None and rival_count <= 2:
+        main = '%s只剩 %d 张了，这手必须顶住压住，绝不能放他下一手直接走完！' % (seat_cn, rival_count)
+    elif rival_count is not None and rival_count <= 5:
+        main = '%s只剩 %d 张临近出完，优先压死打断他的节奏，别给他顺势溜走的机会。' % (seat_cn, rival_count)
+    elif can_next_one:
+        main = '压住对手后只剩 %d 张还能一手出完，顺势把这一手牌权转成胜势。' % rem
+    elif atype == last_type:
+        main = '用%s刚好压过对手的%s，花最小代价抢回出牌权，把大牌留到更关键的时候。' % (atype, last_type)
+    else:
+        main = '用%s压过对手的%s，把出牌权拿回自己手里，方便后续整手组合出牌。' % (atype, last_type)
+    return (main + (' ' + tail if tail and len(main) < 34 else '')).strip()

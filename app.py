@@ -20,7 +20,7 @@ import threading
 import time
 from collections import Counter
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QBrush, QLinearGradient, QIcon, QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget, QSystemTrayIcon, QMenu
 
@@ -361,9 +361,21 @@ class Worker(QObject):
                                                   tr.history_for_engine(), tr.bottom3)
                     else:
                         raise
+                from engine import explain_move
+                r_seat, r_cnt = None, None
+                if res.get('last_move'):
+                    for s, a in reversed(tr.history):
+                        if a != 'PASS' and a:
+                            r_seat = s
+                            r_cnt = (tr.counts or {}).get(s)
+                            break
                 v['suggest'] = {
                     'text': res['text'], 'type': res['type'], 'prob': res['win_prob'],
                     'cands': [(c['text'], c['type'], c['prob']) for c in res['candidates'][:3]],
+                    'reason': explain_move(res, counts=tr.counts,
+                                          my_pos=v.get('my_pos') or me_position(tr.landlord),
+                                          landlord_seat=tr.landlord,
+                                          rival_seat=r_seat, rival_count=r_cnt),
                 }
             except Exception as e:  # noqa
                 v['suggest'] = {'error': str(e)}
@@ -403,7 +415,7 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setWindowTitle('斗地主助手')
         self.setWindowIcon(QIcon(ICON_PATH))
-        self.resize(360, 250)
+        self.resize(360, 282)
         self.view = {'status': 'starting', 'text': '启动中…'}
         self._drag = None
         self.cfg = self._load_cfg()
@@ -411,7 +423,7 @@ class Overlay(QWidget):
         g = QGuiApplication.primaryScreen().availableGeometry()
         pos = self.cfg.get('pos') or [g.right() - 360 - 14, g.top() + 150]
         x = min(max(int(pos[0]), g.left()), max(g.left(), g.right() - 360))
-        y = min(max(int(pos[1]), g.top()), max(g.top(), g.bottom() - 250))
+        y = min(max(int(pos[1]), g.top()), max(g.top(), g.bottom() - 282))
         self.move(x, y)
         self.setWindowOpacity(0.96)
         self.timer = QTimer(self)
@@ -514,15 +526,20 @@ class Overlay(QWidget):
                     p.drawText(20, 132, '牌局记录异常，按 F7 重开下一局')
                 else:
                     txt = sg.get('text', '…')
-                    if txt == '不出':
-                        txt = '不出'
-                    f = QFont('Microsoft YaHei UI', 26 if len(txt) <= 6 else 20, QFont.Bold)
-                    p.setFont(f)
-                    p.setPen(QColor(255, 255, 255))
-                    p.drawText(20, 108, txt)
+                    # 胜率标签放右上角副标题行右对齐，长牌面独占下方整行不撞车
                     p.setPen(accent)
-                    p.setFont(QFont('Microsoft YaHei UI', 10, QFont.Bold))
-                    p.drawText(w - 150, 100, '%s · 胜率 %d%%' % (sg.get('type', ''), int(round(sg.get('prob', 0) * 100))))
+                    p.setFont(QFont('Microsoft YaHei UI', 9, QFont.Bold))
+                    p.drawText(QRectF(w - 210, 48, 190, 22), Qt.AlignRight | Qt.AlignVCenter,
+                               '%s · 胜率 %d%%' % (sg.get('type', ''), int(round(sg.get('prob', 0) * 100))))
+                    fsize = 26 if len(txt) <= 6 else (21 if len(txt) <= 15 else 15)
+                    while fsize > 10:
+                        f = QFont('Microsoft YaHei UI', fsize, QFont.Bold)
+                        p.setFont(f)
+                        if p.fontMetrics().horizontalAdvance(txt) <= w - 40:
+                            break
+                        fsize -= 1
+                    p.setPen(QColor(255, 255, 255))
+                    p.drawText(QRectF(20, 74, w - 40, 40), Qt.AlignLeft | Qt.AlignBottom, txt)
                 # 备选
                 cands = sg.get('cands') or []
                 if len(cands) > 1:
@@ -530,6 +547,15 @@ class Overlay(QWidget):
                     p.setFont(QFont('Microsoft YaHei UI', 8))
                     alt = '   '.join('%s(%d%%)' % (c[0] if c[0] != '不出' else '过', int(round(c[2] * 100))) for c in cands[1:3])
                     p.drawText(20, 132, '备选：' + alt)
+                # 简要出牌思路
+                reason = sg.get('reason')
+                if reason and 'error' not in sg:
+                    p.setPen(QColor(125, 200, 255))
+                    p.setFont(QFont('Microsoft YaHei UI', 8, QFont.Bold))
+                    p.drawText(20, 158, '思路')
+                    p.setPen(QColor(214, 222, 240))
+                    p.setFont(QFont('Microsoft YaHei UI', 9))
+                    p.drawText(QRectF(54, 145, w - 74, 76), Qt.TextWordWrap | Qt.AlignTop, reason)
             else:
                 p.setPen(QColor(160, 168, 190))
                 p.setFont(QFont('Microsoft YaHei UI', 9))
