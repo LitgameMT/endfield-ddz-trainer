@@ -75,6 +75,7 @@ def bid_score(hand):
 
 class Worker(QObject):
     updated = Signal(dict)
+    toggleRequested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -410,7 +411,8 @@ class Worker(QObject):
 class Overlay(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        # 不加 Qt.Tool：让任务栏也显示图标，方便点击切换显示/隐藏
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setWindowTitle('斗地主助手')
@@ -637,6 +639,11 @@ def main():
         pass
     try:
         sys.excepthook = lambda *a: log('uncaught: ' + ''.join(__import__('traceback').format_exception(*a)))
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Baijiu.EndfieldDdzTrainer')
+        except Exception:
+            pass
         app = QApplication(sys.argv)
         app.setWindowIcon(QIcon(ICON_PATH))
         app.setQuitOnLastWindowClosed(False)
@@ -669,7 +676,12 @@ def main():
             worker.force()
 
         def _toggle():
-            ov.setVisible(not ov.isVisible())
+            if ov.isMinimized() or not ov.isVisible():
+                ov.showNormal()
+                ov.raise_()
+            else:
+                ov.hide()
+        worker.toggleRequested.connect(_toggle)
 
         def _next_round():
             worker.next_round()
@@ -701,7 +713,7 @@ def main():
             keyboard.add_hotkey('F5', lambda: worker.force_phase('playing:right'))
             keyboard.add_hotkey('F7', _next_round)
             keyboard.add_hotkey('F8', _force)
-            keyboard.add_hotkey('F9', _toggle)
+            keyboard.add_hotkey('F9', lambda: worker.toggleRequested.emit())
             keyboard.add_hotkey('F10', _quit)
         except Exception as e:  # noqa
             log('hotkey unavailable: %r' % (e,))

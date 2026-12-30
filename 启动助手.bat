@@ -1,19 +1,40 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
 
-where pythonw >nul 2>nul
-if %errorlevel%==0 (
-    start "" pythonw app.py
-    exit /b 0
+rem ÒÀ´Î³¢ÊÔºòÑ¡½âÊÍÆ÷£¬Ö»Ê¹ÓÃÄÜ³É¹¦µ¼ÈëÒÀÀµµÄ½âÊÍÆ÷£¬±ÜÃâ pythonw ¾²Ä¬ÉÁÍË
+set "PYEXE="
+
+call :try "F:/AppData/workbuddy/.workbuddy/binaries/python/envs/default/Scripts/pythonw.exe"
+if not defined PYEXE call :try "C:/Users/lenovo/.workbuddy/binaries/python/envs/default/Scripts/pythonw.exe"
+
+for /f "delims=" %%p in ('where pythonw 2^>nul') do (
+    if not defined PYEXE call :try "%%p"
+)
+for /f "delims=" %%p in ('where python 2^>nul') do (
+    if not defined PYEXE call :try "%%p"
 )
 
-where python >nul 2>nul
-if %errorlevel%==0 (
-    python app.py
+if not defined PYEXE (
+    echo [´íÎó] Ã»ÓĞÕÒµ½×°ºÃÒÀÀµµÄ Python »·¾³£¨ĞèÒª PySide6¡¢douzero¡¢torch µÈ£©¡£
+    echo ÇëÔÚÄã×¼±¸Ê¹ÓÃµÄ Python ÀïÖ´ĞĞ£º
+    echo   python -m pip install -r requirements.txt
+    echo Ô¤¼ì±¨´íÏêÇé¼û app_error.log
     pause
-    exit /b 0
+    exit /b 1
 )
 
-echo [é”™è¯¯] æœªæ‰¾åˆ° Pythonï¼Œè¯·å…ˆå®‰è£… Python 3.10+ å¹¶å‹¾é€‰ "Add python.exe to PATH"ï¼Œç„¶åè¿è¡Œ pip install -r requirements.txt
-pause
+echo Ê¹ÓÃ½âÊÍÆ÷: %PYEXE%
+start "EndfieldDdzTrainer" "%PYEXE%" app.py
+exit /b 0
+
+:try
+if defined PYEXE exit /b 0
+if not exist "%~1" exit /b 0
+"%~1" -c "import app, engine" >nul 2>>app_error.log
+if %errorlevel%==0 (
+    set "PYEXE=%~1"
+) else (
+    echo Ìø¹ıÒÀÀµ²»È«µÄ½âÊÍÆ÷: %~1
+)
+exit /b 0
