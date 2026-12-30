@@ -409,6 +409,8 @@ class Worker(QObject):
 
 
 class Overlay(QWidget):
+    BASE_W, BASE_H = 360, 282
+
     def __init__(self):
         super().__init__()
         # 不加 Qt.Tool：让任务栏也显示图标，方便点击切换显示/隐藏
@@ -417,15 +419,26 @@ class Overlay(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setWindowTitle('斗地主助手')
         self.setWindowIcon(QIcon(ICON_PATH))
-        self.resize(360, 282)
+        self.setMouseTracking(True)
         self.view = {'status': 'starting', 'text': '启动中…'}
         self._drag = None
+        self._resize = None
         self.cfg = self._load_cfg()
+        try:
+            size = self.cfg.get('size')
+            if size and len(size) == 2:
+                self.resize(max(30, int(size[0])), max(30, int(size[1])))
+            else:
+                scale = float(self.cfg.get('scale') or 1.0)
+                self.resize(max(30, int(round(self.BASE_W * scale))),
+                            max(30, int(round(self.BASE_H * scale))))
+        except Exception:
+            self.resize(self.BASE_W, self.BASE_H)
         # Qt 用逻辑坐标（150% 缩放下屏幕是 1707x1067），默认贴屏幕右侧
         g = QGuiApplication.primaryScreen().availableGeometry()
-        pos = self.cfg.get('pos') or [g.right() - 360 - 14, g.top() + 150]
-        x = min(max(int(pos[0]), g.left()), max(g.left(), g.right() - 360))
-        y = min(max(int(pos[1]), g.top()), max(g.top(), g.bottom() - 282))
+        pos = self.cfg.get('pos') or [g.right() - self.width() - 14, g.top() + 150]
+        x = min(max(int(pos[0]), g.left()), max(g.left(), g.right() - self.width()))
+        y = min(max(int(pos[1]), g.top()), max(g.top(), g.bottom() - self.height()))
         self.move(x, y)
         self.setWindowOpacity(0.96)
         self.timer = QTimer(self)
@@ -449,7 +462,7 @@ class Overlay(QWidget):
 
     def _save_cfg(self):
         try:
-            cfg = {'pos': [self.x(), self.y()]}
+            cfg = {'pos': [self.x(), self.y()], 'size': [self.width(), self.height()]}
             with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
                 json.dump(cfg, f)
         except Exception:
@@ -459,25 +472,50 @@ class Overlay(QWidget):
         self.view = v
         self.update()
 
-    # --- 鼠标拖动 ---
+    def _in_grip(self, pos):
+        # 热区随窗口大小自适应，窗口很小时也只占右下角一小块，方便抓空白处移动窗口
+        m = max(12, min(40, int(min(self.width(), self.height()) * 0.3)))
+        return pos.x() >= self.width() - m and pos.y() >= self.height() - m
+
+    # --- 鼠标拖动 / 右下角自由拉伸 ---
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
-            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            if self._in_grip(e.position().toPoint()):
+                self._resize = (e.globalPosition().toPoint(), self.width(), self.height())
+                self._drag = None
+            else:
+                self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                self._resize = None
 
     def mouseMoveEvent(self, e):
-        if self._drag is not None and e.buttons() & Qt.LeftButton:
+        if self._resize is not None and e.buttons() & Qt.LeftButton:
+            start, w0, h0 = self._resize
+            d = e.globalPosition().toPoint() - start
+            nw = max(30, w0 + d.x())
+            nh = max(30, h0 + d.y())
+            self.resize(nw, nh)
+        elif self._drag is not None and e.buttons() & Qt.LeftButton:
             self.move(e.globalPosition().toPoint() - self._drag)
+        else:
+            if self._in_grip(e.position().toPoint()):
+                self.setCursor(Qt.SizeFDiagCursor)
+            else:
+                self.unsetCursor()
 
     def mouseReleaseEvent(self, e):
-        if self._drag is not None:
+        if self._drag is not None or self._resize is not None:
             self._drag = None
+            self._resize = None
             self._save_cfg()
 
     # --- 绘制 ---
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        w, h = self.width(), self.height()
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        # 内部固定按 BASE_W x BASE_H 绘制，再整体等比缩放到当前窗口大小
+        p.scale(self.width() / float(self.BASE_W), self.height() / float(self.BASE_H))
+        w, h = self.BASE_W, self.BASE_H
         r = 20
         # 背景渐变卡片
         path = QLinearGradient(0, 0, w, h)
@@ -553,10 +591,10 @@ class Overlay(QWidget):
                 reason = sg.get('reason')
                 if reason and 'error' not in sg:
                     p.setPen(QColor(125, 200, 255))
-                    p.setFont(QFont('Microsoft YaHei UI', 8, QFont.Bold))
-                    p.drawText(20, 158, '思路')
+                    p.setFont(QFont('Microsoft YaHei UI', 10, QFont.Bold))
+                    p.drawText(20, 162, '思路')
                     p.setPen(QColor(214, 222, 240))
-                    p.setFont(QFont('Microsoft YaHei UI', 9))
+                    p.setFont(QFont('Microsoft YaHei UI', 11))
                     p.drawText(QRectF(54, 145, w - 74, 76), Qt.TextWordWrap | Qt.AlignTop, reason)
             else:
                 p.setPen(QColor(160, 168, 190))
@@ -623,6 +661,11 @@ class Overlay(QWidget):
             p.drawText(w - 150, y, b3s)
         else:
             p.drawText(20, y, 'F1夺权 F2-5出牌 F7下一局 F8刷新 F9隐藏')
+
+        # 右下角缩放手柄提示线
+        p.setPen(QPen(QColor(140, 152, 180, 170), 1.5, Qt.SolidLine, Qt.RoundCap))
+        for off in (9, 15, 21):
+            p.drawLine(w - off, h - 5, w - 5, h - off)
 
         p.end()
 
